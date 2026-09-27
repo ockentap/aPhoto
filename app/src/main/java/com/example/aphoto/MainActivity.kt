@@ -108,12 +108,16 @@ class MainActivity : AppCompatActivity() {
             if (uri != null) {
                 importing = true
                 scope.launch {
-                    val copy = withContext(Dispatchers.IO) {
-                        runCatching { PhotoStore.import(activity, uri) }.getOrNull()
+                    val outcome = withContext(Dispatchers.IO) {
+                        runCatching { PhotoStore.import(activity, uri) }
                     }
                     importing = false
+                    val copy = outcome.getOrNull()
                     if (copy == null) {
-                        Toast.makeText(activity, "That photo could not be read", Toast.LENGTH_LONG).show()
+                        // Nothing was stored, so say so - and name the cause, because these phones are
+                        // nowhere near a laptop and a screenshot of the toast has to be enough.
+                        val why = outcome.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"
+                        Toast.makeText(activity, "That photo could not be read (" + why + ")", Toast.LENGTH_LONG).show()
                     } else {
                         photo = copy
                     }
