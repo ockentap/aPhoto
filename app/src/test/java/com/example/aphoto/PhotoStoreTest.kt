@@ -3,6 +3,7 @@ package com.example.aphoto
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
@@ -11,81 +12,134 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
 
-/** The single-photo storage rules, including the pick failure that shipped on the phone. */
+/** The photo-set storage rules, including the pick failure that shipped on the phone. */
 class PhotoStoreTest {
 
     @get:Rule
     val tmp = TemporaryFolder()
 
+    private fun source(bytes: ByteArray, ext: String = "jpg") =
+        PhotoStore.Source(ext) { ByteArrayInputStream(bytes) }
+
+    private fun broken() = PhotoStore.Source("jpg") { throw IOException("unreadable") }
+
     // --------------------------------------------------------- the pick itself
 
     @Test
-    fun `a picked photo is stored under its own extension, bytes untouched`() {
+    fun `a picked set is stored in order, bytes untouched`() {
         val dir = tmp.newFolder()
-        val bytes = byteArrayOf(1, 2, 3, 4)
-        val stored = PhotoStore.copyInto(dir, ByteArrayInputStream(bytes), "png")
-        assertEquals("photo.png", stored.name)
-        assertArrayEquals(bytes, stored.readBytes())
-        assertEquals(stored.absolutePath, PhotoStore.storedIn(dir)?.absolutePath)
+        val first = byteArrayOf(1, 1, 1)
+        val second = byteArrayOf(2, 2)
+        val stored = PhotoStore.copyInto(dir, listOf(source(first), source(second, "png")))
+
+        assertEquals(listOf("photo.0.jpg", "photo.1.png"), stored.map { it.name })
+        assertArrayEquals(first, stored[0].readBytes())
+        assertArrayEquals(second, stored[1].readBytes())
+        assertEquals(stored.map { it.name }, PhotoStore.filesIn(dir).map { it.name })
     }
 
-    /** The bug that reached the phone: replacing a photo deleted the copy being written. */
+    /** The bug that reached the phone: the clean-up deleted the copy being written. */
     @Test
-    fun `replacing a photo keeps the new one`() {
+    fun `replacing a set keeps the new one`() {
         val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, ByteArrayInputStream(byteArrayOf(9, 9, 9)), "jpg")
-        val second = byteArrayOf(1, 2, 3, 4)
-        val stored = PhotoStore.copyInto(dir, ByteArrayInputStream(second), "jpg")
-        assertArrayEquals(second, stored.readBytes())
-        assertEquals(1, dir.listFiles()!!.count { it.name.startsWith("photo.") })
-    }
-
-    @Test
-    fun `changing the extension leaves only the new file`() {
-        val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, ByteArrayInputStream(byteArrayOf(1)), "jpg")
-        val stored = PhotoStore.copyInto(dir, ByteArrayInputStream(byteArrayOf(2)), "png")
-        assertEquals("photo.png", stored.name)
-        assertEquals(1, dir.listFiles()!!.count { it.name.startsWith("photo.") })
+        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(9, 9, 9))))
+        val fresh = byteArrayOf(1, 2, 3, 4)
+        val stored = PhotoStore.copyInto(dir, listOf(source(fresh)))
+        assertArrayEquals(fresh, stored[0].readBytes())
+        assertEquals(1, PhotoStore.filesIn(dir).size)
     }
 
     @Test
-    fun `the staging file is never mistaken for the stored photo`() {
+    fun `a smaller set does not leave the old photos behind`() {
         val dir = tmp.newFolder()
-        File(dir, "import.staging").writeBytes(byteArrayOf(7, 7))
-        assertNull(PhotoStore.storedIn(dir))
+        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(1)), source(byteArrayOf(2)), source(byteArrayOf(3))))
+        val stored = PhotoStore.copyInto(dir, listOf(source(byteArrayOf(7))))
+        assertEquals(1, PhotoStore.filesIn(dir).size)
+        assertEquals("photo.0.jpg", stored[0].name)
     }
 
+    /** Order is the pick order, and `photo.10` must not sort as if it were `photo.1`. */
     @Test
-    fun `an empty pick fails instead of storing nothing`() {
+    fun `the set keeps its order past nine photos`() {
         val dir = tmp.newFolder()
+        val stored = PhotoStore.copyInto(dir, (0 until 12).map { source(byteArrayOf(it.toByte())) })
+        assertEquals(12, stored.size)
+        assertEquals("photo.0.jpg", stored.first().name)
+        assertEquals("photo.11.jpg", stored.last().name)
+        assertEquals("photo.10.jpg", PhotoStore.filesIn(dir)[10].name)
+        assertEquals(byteArrayOf(10).first(), PhotoStore.filesIn(dir)[10].readBytes().first())
+    }
+
+    /** A half-finished pick must not be able to damage what the app is already showing. */
+    @Test
+    fun `a pick that fails halfway leaves the previous set alone`() {
+        val dir = tmp.newFolder()
+        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(5, 5))))
         try {
-            PhotoStore.copyInto(dir, ByteArrayInputStream(ByteArray(0)), "jpg")
-            fail("an empty image must not be accepted")
+            PhotoStore.copyInto(dir, listOf(source(byteArrayOf(1)), broken()))
+            fail("an unreadable image must not be accepted")
         } catch (expected: IOException) {
             // as intended
         }
-        assertNull(PhotoStore.storedIn(dir))
+        assertEquals(listOf("photo.0.jpg"), PhotoStore.filesIn(dir).map { it.name })
+        assertArrayEquals(byteArrayOf(5, 5), PhotoStore.filesIn(dir)[0].readBytes())
+        assertNull(dir.listFiles()!!.firstOrNull { it.name == "import.staging" && it.isFile })
+    }
+
+    @Test
+    fun `an empty selection or an empty image fails instead of storing nothing`() {
+        val dir = tmp.newFolder()
+        try {
+            PhotoStore.copyInto(dir, emptyList())
+            fail("an empty selection must not be accepted")
+        } catch (expected: IOException) {
+        }
+        try {
+            PhotoStore.copyInto(dir, listOf(source(ByteArray(0))))
+            fail("an empty image must not be accepted")
+        } catch (expected: IOException) {
+        }
+        assertTrue(PhotoStore.filesIn(dir).isEmpty())
         assertEquals(0, dir.listFiles()!!.size)
     }
 
-    /** The clean-up a running import must not trip over. */
     @Test
-    fun `clearing keeps a staging file the import is holding`() {
+    fun `the staging directory is never mistaken for the stored set`() {
         val dir = tmp.newFolder()
-        File(dir, "import.staging").writeBytes(byteArrayOf(5, 5))
+        val staging = File(dir, "import.staging")
+        staging.mkdirs()
+        File(staging, "photo.0.jpg").writeBytes(byteArrayOf(7, 7))
+        assertTrue(PhotoStore.filesIn(dir).isEmpty())
+    }
+
+    @Test
+    fun `clearing keeps a staging directory the import is holding`() {
+        val dir = tmp.newFolder()
+        val staging = File(dir, "import.staging")
+        staging.mkdirs()
+        File(staging, "photo.0.jpg").writeBytes(byteArrayOf(5, 5))
         PhotoStore.clearIn(dir)
-        assertEquals(1, dir.listFiles()!!.size)
+        assertTrue(staging.exists())
     }
 
     @Test
-    fun `clearing forgets the photo and any stray staging file`() {
+    fun `clearing forgets the photos and any stray staging`() {
         val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, ByteArrayInputStream(byteArrayOf(1, 2)), "jpg")
-        File(dir, "import.staging").writeBytes(byteArrayOf(3))
+        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(1, 2))))
+        val staging = File(dir, "import.staging")
+        staging.mkdirs()
+        File(staging, "photo.0.jpg").writeBytes(byteArrayOf(3))
         PhotoStore.clearAllIn(dir)
-        assertNull(PhotoStore.storedIn(dir))
+        assertTrue(PhotoStore.filesIn(dir).isEmpty())
         assertEquals(0, dir.listFiles()!!.size)
+    }
+
+    /** Installs from before the set existed ("photo.jpg") must still be shown, not ignored. */
+    @Test
+    fun `a pre-set install is still listed`() {
+        val dir = tmp.newFolder()
+        File(dir, "photo.jpg").writeBytes(byteArrayOf(4))
+        assertEquals(listOf("photo.jpg"), PhotoStore.filesIn(dir).map { it.name })
     }
 
     // --------------------------------------------------------- naming

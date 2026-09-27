@@ -1,9 +1,9 @@
 package com.example.aphoto
 
 /** What the app shows. It never opens locked: whatever is stored is meant to be looked at. */
-enum class Screen { EMPTY, PHOTO }
+enum class Screen { EMPTY, PHOTOS }
 
-/** How a "choose a photo" attempt has to proceed. */
+/** How a "choose photos" attempt has to proceed. */
 enum class PickRoute { AUTHENTICATE, SETTINGS }
 
 /**
@@ -11,11 +11,11 @@ enum class PickRoute { AUTHENTICATE, SETTINGS }
  * phone and no working emulator.
  *
  * The owner's call: a photo that is inside aPhoto is there to be shown, including to whoever the
- * phone is handed to, so the fingerprint guards exactly one thing — reaching the gallery to pick.
+ * phone is handed to, so the fingerprint guards exactly one thing - reaching the gallery to pick.
  */
 object Gate {
 
-    fun screen(hasPhoto: Boolean): Screen = if (hasPhoto) Screen.PHOTO else Screen.EMPTY
+    fun screen(hasPhotos: Boolean): Screen = if (hasPhotos) Screen.PHOTOS else Screen.EMPTY
 
     /** No prompt to show (no fingerprint, no screen lock) => the way forward is the settings app. */
     fun pickRoute(authAvailable: Boolean): PickRoute =

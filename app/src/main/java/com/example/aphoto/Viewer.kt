@@ -5,6 +5,7 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,14 +24,22 @@ private const val MAX_ZOOM = 6f
 private const val DOUBLE_TAP_ZOOM = 2.5f
 
 /**
- * The photo, and nothing else: fit to the screen, pinch to zoom, drag to move, tap to toggle the
- * small control row. There is no gallery here by construction — the model is a single file.
+ * One photo: fit to the screen, pinch to zoom, drag to move, tap to toggle the small control row.
+ * `onZoomChange` reports whether this photo is currently enlarged, so the pager can hand the drag
+ * gesture over to the zoom instead of turning the page under it.
  */
 @Composable
-fun ZoomablePhoto(model: File, onTap: () -> Unit, modifier: Modifier = Modifier) {
+fun ZoomablePhoto(
+    model: File,
+    onTap: () -> Unit,
+    onZoomChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var scale by remember { mutableStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var bounds by remember { mutableStateOf(IntSize.Zero) }
+
+    LaunchedEffect(scale) { onZoomChange(scale > 1.01f) }
 
     Box(
         modifier

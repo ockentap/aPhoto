@@ -7,13 +7,13 @@ import org.junit.Test
 class GateTest {
 
     @Test
-    fun `a stored photo is shown straight away, never behind a lock`() {
-        assertEquals(Screen.PHOTO, Gate.screen(hasPhoto = true))
+    fun `stored photos are shown straight away, never behind a lock`() {
+        assertEquals(Screen.PHOTOS, Gate.screen(hasPhotos = true))
     }
 
     @Test
     fun `nothing stored means the pick screen`() {
-        assertEquals(Screen.EMPTY, Gate.screen(hasPhoto = false))
+        assertEquals(Screen.EMPTY, Gate.screen(hasPhotos = false))
     }
 
     @Test

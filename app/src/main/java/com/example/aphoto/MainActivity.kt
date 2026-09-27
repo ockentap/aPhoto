@@ -18,6 +18,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -65,13 +68,13 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * aPhoto shows exactly one photo.
+ * aPhoto shows the photos you chose, and only those.
  *
- * Two states: nothing chosen yet (one action selects a photo), or the photo, full screen.
+ * Two states: nothing chosen yet (one action picks a set), or the set, full screen, swipeable.
  *
- * The fingerprint guards exactly one thing — reaching the gallery to pick. Whatever is already in
+ * The fingerprint guards exactly one thing - reaching the gallery to pick. Whatever is already in
  * the app is meant to be looked at, so the app never opens locked and never re-locks; the picked
- * image is copied into private storage, so the app never holds a handle to the album either.
+ * images are copied into private storage, so the app never holds a handle to the album either.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -99,34 +102,36 @@ class MainActivity : AppCompatActivity() {
         val activity = this
         val scope = rememberCoroutineScope()
 
-        var photo by remember { mutableStateOf(PhotoStore.file(activity)) }
+        var photos by remember { mutableStateOf(PhotoStore.files(activity)) }
         var importing by remember { mutableStateOf(false) }
         var askRemove by remember { mutableStateOf(false) }
         val canAuth = remember { Auth.available(activity) }
 
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            if (uri != null) {
+        val picker = rememberLauncherForActivityResult(
+            ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED)
+        ) { uris ->
+            if (uris.isNotEmpty()) {
                 importing = true
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
-                        runCatching { PhotoStore.import(activity, uri) }
+                        runCatching { PhotoStore.import(activity, uris) }
                     }
                     importing = false
-                    val copy = outcome.getOrNull()
-                    if (copy == null) {
+                    val picked = outcome.getOrNull()
+                    if (picked.isNullOrEmpty()) {
                         // Nothing was stored, so say so - and name the cause, because these phones are
                         // nowhere near a laptop and a screenshot of the toast has to be enough.
-                        val why = outcome.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"
-                        Toast.makeText(activity, "That photo could not be read (" + why + ")", Toast.LENGTH_LONG).show()
+                        val why = outcome?.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"
+                        Toast.makeText(activity, "Those photos could not be read (" + why + ")", Toast.LENGTH_LONG).show()
                     } else {
-                        photo = copy
+                        photos = picked
                     }
                 }
             }
         }
 
         // The one gated action: the finger first, then the gallery.
-        fun choosePhoto() {
+        fun choosePhotos() {
             when (Gate.pickRoute(canAuth)) {
                 PickRoute.AUTHENTICATE -> Auth.prompt(
                     activity,
@@ -142,32 +147,38 @@ class MainActivity : AppCompatActivity() {
         }
 
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            when (Gate.screen(photo != null)) {
+            when (Gate.screen(photos.isNotEmpty())) {
                 Screen.EMPTY -> EmptyScreen(
                     importing = importing,
                     canAuth = canAuth,
-                    onPick = { choosePhoto() }
+                    onPick = { choosePhotos() }
                 )
 
-                Screen.PHOTO -> PhotoScreen(
-                    file = photo!!,
-                    onNew = { choosePhoto() },
+                Screen.PHOTOS -> PhotoScreen(
+                    photos = photos,
+                    onNew = { choosePhotos() },
                     onRemove = { askRemove = true }
                 )
             }
         }
 
         if (askRemove) {
+            val many = photos.size > 1
             AlertDialog(
                 onDismissRequest = { askRemove = false },
-                title = { Text("Remove this photo?") },
-                text = { Text("aPhoto forgets it - the original stays in your gallery.") },
+                title = { Text(if (many) "Remove these photos?" else "Remove this photo?") },
+                text = {
+                    Text(
+                        if (many) "aPhoto forgets them - the originals stay in your gallery."
+                        else "aPhoto forgets it - the original stays in your gallery."
+                    )
+                },
                 confirmButton = {
                     TextButton(onClick = {
                         askRemove = false
                         scope.launch {
                             withContext(Dispatchers.IO) { PhotoStore.clear(activity) }
-                            photo = null
+                            photos = emptyList()
                         }
                     }) { Text("Remove") }
                 },
@@ -198,10 +209,10 @@ class MainActivity : AppCompatActivity() {
         ) {
             Mark(112.dp, 0.55f)
             Spacer(Modifier.height(28.dp))
-            Text("No photo selected", style = MaterialTheme.typography.headlineSmall)
+            Text("No photos selected", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
             Text(
-                if (canAuth) "Your fingerprint, then one photo from the gallery - it is the only one aPhoto will show."
+                if (canAuth) "Your fingerprint, then the photos you want to show - they are the only ones aPhoto will show."
                 else "aPhoto needs a fingerprint or a screen lock before it can open your gallery.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -222,7 +233,7 @@ class MainActivity : AppCompatActivity() {
                 Text(
                     when {
                         importing -> "Opening"
-                        canAuth -> "Choose photo"
+                        canAuth -> "Choose photos"
                         else -> "Set up a fingerprint"
                     }
                 )
@@ -230,20 +241,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // The pager is still marked experimental in Compose foundation 1.6; the API is what ships in
+    // stable foundation 1.7, so this is an annotation, not a risk.
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun PhotoScreen(file: File, onNew: () -> Unit, onRemove: () -> Unit) {
-        // The photo gets the whole screen; the two controls fade out on their own and come back on a
-        // tap, so nothing sits on top of the picture while someone is looking at it.
+    private fun PhotoScreen(photos: List<File>, onNew: () -> Unit, onRemove: () -> Unit) {
+        // The photos get the whole screen; the controls fade out on their own and come back on a tap,
+        // so nothing sits on top of a picture while someone is looking at it. Swiping between the
+        // photos keeps working either way - that is the whole point of the app.
         var chrome by remember { mutableStateOf(true) }
+        // Only one gesture can own a drag: while a photo is enlarged the pan moves the photo, and the
+        // pager gets the drag back as soon as it is zoomed out again.
+        var zoomed by remember { mutableStateOf(false) }
+        val pager = rememberPagerState(pageCount = { photos.size })
+
         LaunchedEffect(chrome) {
             if (chrome) {
                 delay(4000)
                 chrome = false
             }
         }
+        LaunchedEffect(pager.currentPage) { zoomed = false }
 
         Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-            ZoomablePhoto(model = file, onTap = { chrome = !chrome })
+            HorizontalPager(
+                state = pager,
+                userScrollEnabled = !zoomed,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                ZoomablePhoto(
+                    model = photos[page],
+                    onTap = { chrome = !chrome },
+                    onZoomChange = { if (page == pager.currentPage) zoomed = it }
+                )
+            }
 
             AnimatedVisibility(
                 visible = chrome,
@@ -255,21 +286,34 @@ class MainActivity : AppCompatActivity() {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(bottom = 36.dp)
+                            .padding(bottom = 36.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(onClick = onNew, shape = RoundedCornerShape(50)) {
                             Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(10.dp))
-                            Text("New photo")
+                            Text(if (photos.size > 1) "Change photos" else "New photo")
                         }
                     }
+
+                    if (photos.size > 1) {
+                        Text(
+                            text = (pager.currentPage + 1).toString() + " / " + photos.size,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White.copy(alpha = 0.75f),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 24.dp, bottom = 44.dp)
+                        )
+                    }
+
                     IconButton(
                         onClick = onRemove,
                         modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
                     ) {
                         Icon(
                             Icons.Filled.Delete,
-                            contentDescription = "Remove photo",
+                            contentDescription = "Remove photos",
                             tint = Color.White.copy(alpha = 0.7f)
                         )
                     }
@@ -321,5 +365,10 @@ class MainActivity : AppCompatActivity() {
             addView(buttons)
         }
         setContentView(root)
+    }
+
+    private companion object {
+        /** The picker itself refuses to go above its own limit; this is ours for the app storage. */
+        const val MAX_PICKED = 20
     }
 }
