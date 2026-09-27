@@ -10,12 +10,12 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
 /**
- * The gate itself: one fingerprint prompt, reused for "show me my photo" and for "let me pick a new
- * one". Nothing in the UI can reach the gallery or the stored photo without passing through here.
+ * The gate itself: one fingerprint prompt, and it stands in front of exactly one thing — the
+ * system photo picker. Viewing a stored photo is deliberately not gated (the owner's call: a photo
+ * inside aPhoto is meant to be shown).
  */
 object Auth {
 
-    const val SUBTITLE_OPEN = "Your photo is behind this"
     const val SUBTITLE_PICK = "Then the gallery opens"
 
     /**

@@ -1,21 +1,23 @@
 package com.example.aphoto
 
+/** What the app shows. It never opens locked: whatever is stored is meant to be looked at. */
+enum class Screen { EMPTY, PHOTO }
+
+/** How a "choose a photo" attempt has to proceed. */
+enum class PickRoute { AUTHENTICATE, SETTINGS }
+
 /**
- * When the lock goes up. Deliberately free of Android types so it can be unit-tested on a box that
- * has no phone and no working emulator.
+ * The app's two rules, kept free of Android types so they can be unit-tested on a box that has no
+ * phone and no working emulator.
+ *
+ * The owner's call: a photo that is inside aPhoto is there to be shown, including to whoever the
+ * phone is handed to, so the fingerprint guards exactly one thing — reaching the gallery to pick.
  */
 object Gate {
 
-    /** A photo is already stored => the app opens locked: this phone may not be in its owner's hand. */
-    fun startLocked(hasPhoto: Boolean): Boolean = hasPhoto
+    fun screen(hasPhoto: Boolean): Screen = if (hasPhoto) Screen.PHOTO else Screen.EMPTY
 
-    /**
-     * Leaving the app re-locks it, so a phone handed to someone else never walks away with the photo
-     * unlocked. Exception: our own flow (biometric prompt, photo picker) puts the app in the
-     * background for a moment and must not trigger a re-lock while it is on screen.
-     */
-    fun lockOnStop(hasPhoto: Boolean, flowInFlight: Boolean): Boolean = hasPhoto && !flowInFlight
-
-    /** The lock screen is shown whenever there is something to hide and we are not unlocked. */
-    fun showLockScreen(hasPhoto: Boolean, unlocked: Boolean): Boolean = hasPhoto && !unlocked
+    /** No prompt to show (no fingerprint, no screen lock) => the way forward is the settings app. */
+    fun pickRoute(authAvailable: Boolean): PickRoute =
+        if (authAvailable) PickRoute.AUTHENTICATE else PickRoute.SETTINGS
 }

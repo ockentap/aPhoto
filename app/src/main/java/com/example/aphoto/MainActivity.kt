@@ -34,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -45,7 +44,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -56,12 +54,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -71,13 +67,11 @@ import java.io.File
 /**
  * aPhoto shows exactly one photo.
  *
- * Three states, in this order of precedence:
- *   locked  — a photo is stored and the finger has not been given yet
- *   empty   — nothing chosen yet; the only action selects one
- *   viewing — the photo, full screen, with two small controls that fade away
+ * Two states: nothing chosen yet (one action selects a photo), or the photo, full screen.
  *
- * The gallery is only ever reachable through the biometric prompt, and what comes back is copied
- * into the app's private storage: the app never holds a handle to the album.
+ * The fingerprint guards exactly one thing — reaching the gallery to pick. Whatever is already in
+ * the app is meant to be looked at, so the app never opens locked and never re-locks; the picked
+ * image is copied into private storage, so the app never holds a handle to the album either.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -104,24 +98,13 @@ class MainActivity : AppCompatActivity() {
     private fun Root() {
         val activity = this
         val scope = rememberCoroutineScope()
-        val lifecycleOwner = LocalLifecycleOwner.current
 
         var photo by remember { mutableStateOf(PhotoStore.file(activity)) }
-        var unlocked by remember { mutableStateOf(!Gate.startLocked(photo != null)) }
-        // Seeded from the live state: the first composition usually happens *after* ON_RESUME has
-        // already fired, so waiting for the event would mean no prompt on a cold start.
-        var atResume by remember {
-            mutableStateOf(lifecycleOwner.lifecycle.currentState == Lifecycle.State.RESUMED)
-        }
-        // True while one of our own screens (biometric prompt, system photo picker) is in front of
-        // the app, so that stepping aside for it does not re-lock what the user just unlocked.
-        var flowInFlight by remember { mutableStateOf(false) }
         var importing by remember { mutableStateOf(false) }
         var askRemove by remember { mutableStateOf(false) }
         val canAuth = remember { Auth.available(activity) }
 
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-            flowInFlight = false
             if (uri != null) {
                 importing = true
                 scope.launch {
@@ -138,67 +121,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        fun pickNew() {
-            flowInFlight = true
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-        }
+        // The one gated action: the finger first, then the gallery.
+        fun choosePhoto() {
+            when (Gate.pickRoute(canAuth)) {
+                PickRoute.AUTHENTICATE -> Auth.prompt(
+                    activity,
+                    Auth.SUBTITLE_PICK,
+                    onOk = {
+                        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onFail = { /* cancelled or not recognised: nothing opens, quietly */ }
+                )
 
-        fun runAuth(subtitle: String, after: () -> Unit) {
-            flowInFlight = true
-            Auth.prompt(
-                activity,
-                subtitle,
-                onOk = {
-                    flowInFlight = false
-                    after()
-                },
-                onFail = { flowInFlight = false } // cancelled or not recognised: stays locked, quietly
-            )
-        }
-
-        DisposableEffect(lifecycleOwner) {
-            val observer = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> atResume = true
-                    Lifecycle.Event.ON_STOP -> {
-                        atResume = false
-                        if (Gate.lockOnStop(photo != null, flowInFlight)) unlocked = false
-                    }
-                    else -> Unit
-                }
-            }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-        }
-
-        // Ask for the finger as soon as the lock is up and the app is actually in front. Keyed on
-        // the state, so cancelling does not loop the prompt back.
-        LaunchedEffect(unlocked, atResume) {
-            if (!unlocked && atResume && photo != null && canAuth) {
-                runAuth(Auth.SUBTITLE_OPEN) { unlocked = true }
+                PickRoute.SETTINGS -> runCatching { activity.startActivity(Auth.setupIntent(activity)) }
             }
         }
 
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            val stored = photo
-            when {
-                Gate.showLockScreen(stored != null, unlocked) -> LockScreen(
-                    canAuth = canAuth,
-                    onUnlock = { runAuth(Auth.SUBTITLE_OPEN) { unlocked = true } },
-                    onSetup = { runCatching { activity.startActivity(Auth.setupIntent(activity)) } }
-                )
-
-                stored == null -> EmptyScreen(
+            when (Gate.screen(photo != null)) {
+                Screen.EMPTY -> EmptyScreen(
                     importing = importing,
-                    onPick = {
-                        if (canAuth) runAuth(Auth.SUBTITLE_PICK) { pickNew() }
-                        else runCatching { activity.startActivity(Auth.setupIntent(activity)) }
-                    }
+                    canAuth = canAuth,
+                    onPick = { choosePhoto() }
                 )
 
-                else -> PhotoScreen(
-                    file = stored,
-                    onNew = { runAuth(Auth.SUBTITLE_PICK) { pickNew() } },
+                Screen.PHOTO -> PhotoScreen(
+                    file = photo!!,
+                    onNew = { choosePhoto() },
                     onRemove = { askRemove = true }
                 )
             }
@@ -208,7 +157,7 @@ class MainActivity : AppCompatActivity() {
             AlertDialog(
                 onDismissRequest = { askRemove = false },
                 title = { Text("Remove this photo?") },
-                text = { Text("aPhoto forgets it — the original stays in your gallery.") },
+                text = { Text("aPhoto forgets it - the original stays in your gallery.") },
                 confirmButton = {
                     TextButton(onClick = {
                         askRemove = false
@@ -228,7 +177,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- screens
 
     @Composable
-    private fun Mark(size: androidx.compose.ui.unit.Dp, alpha: Float) {
+    private fun Mark(size: Dp, alpha: Float) {
         Image(
             painter = painterResource(R.drawable.ic_mark),
             contentDescription = null,
@@ -237,40 +186,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @Composable
-    private fun LockScreen(canAuth: Boolean, onUnlock: () -> Unit, onSetup: () -> Unit) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Mark(112.dp, 0.95f)
-            Spacer(Modifier.height(28.dp))
-            Text("Locked", style = MaterialTheme.typography.headlineSmall)
-            Spacer(Modifier.height(10.dp))
-            Text(
-                if (canAuth) "One photo. Yours."
-                else "aPhoto needs a fingerprint or a screen lock before it will open.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(32.dp))
-            if (canAuth) {
-                Button(onClick = onUnlock, shape = RoundedCornerShape(50)) {
-                    Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text("Unlock")
-                }
-            } else {
-                Button(onClick = onSetup, shape = RoundedCornerShape(50)) {
-                    Text("Open security settings")
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun EmptyScreen(importing: Boolean, onPick: () -> Unit) {
+    private fun EmptyScreen(importing: Boolean, canAuth: Boolean, onPick: () -> Unit) {
         Column(
             modifier = Modifier.fillMaxSize().padding(32.dp),
             verticalArrangement = Arrangement.Center,
@@ -281,7 +197,8 @@ class MainActivity : AppCompatActivity() {
             Text("No photo selected", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(10.dp))
             Text(
-                "Your fingerprint, then one photo from the gallery — it is the only one aPhoto will show.",
+                if (canAuth) "Your fingerprint, then one photo from the gallery - it is the only one aPhoto will show."
+                else "aPhoto needs a fingerprint or a screen lock before it can open your gallery.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -298,7 +215,13 @@ class MainActivity : AppCompatActivity() {
                     Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
                 Spacer(Modifier.width(10.dp))
-                Text(if (importing) "Opening" else "Choose photo")
+                Text(
+                    when {
+                        importing -> "Opening"
+                        canAuth -> "Choose photo"
+                        else -> "Set up a fingerprint"
+                    }
+                )
             }
         }
     }
