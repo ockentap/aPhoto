@@ -4,7 +4,11 @@
 One generator produces every output that has to agree (the sheet, the Android vectors, the legacy
 PNG mipmaps) so the art cannot drift between them.
 
-Run:  <venv-python> make_icons.py [sheet|resources] <LETTER>
+Rendering needs playwright and a Chromium/Chrome binary (set CHROME_PATH if it is not on PATH);
+the sheet itself is composed with PIL.
+
+Run:  python3 make_icons.py sheet            # candidate sheet -> $APHOTO_ICON_OUT/sheet.png
+      python3 make_icons.py resources A      # write the Android resources for candidate A
 """
 import math
 import os
@@ -12,9 +16,9 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path("/home/ubuntu/aphoto")
+ROOT = Path(__file__).resolve().parent.parent
 DOCS = ROOT / "docs"
-OUT = Path("/tmp/aphoto-icons")
+OUT = Path(os.environ.get("APHOTO_ICON_OUT", "/tmp/aphoto-icons"))
 BG_TOP = "#101A24"
 BG_BOT = "#080A0D"
 AMBER = "#FFC46B"
@@ -295,9 +299,10 @@ def render(svg_text, path, size):
     svg_file.write_text(svg_text)
     script = OUT / "_shot.py"
     script.write_text(f'''
+import os
 import sys
 from playwright.sync_api import sync_playwright
-BROWSER = "/home/ubuntu/.cloakbrowser/chromium-146.0.7680.177.3/chrome"
+BROWSER = os.environ.get("CHROME_PATH", "chromium")
 with sync_playwright() as p:
     b = p.chromium.launch(executable_path=BROWSER, headless=True,
         args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-blink-features=AutomationControlled"])

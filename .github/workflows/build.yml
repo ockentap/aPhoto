@@ -1,0 +1,38 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - run: chmod +x gradlew && ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aPhoto-apk
+          path: app/build/outputs/apk/release/app-release.apk
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: app/build/outputs/apk/release/app-release.apk
+          draft: false
+          body: |
+            aPhoto — show someone a photo without handing them your gallery.
+
+            Pick up to 20 photos behind your fingerprint; the app keeps copies in its own private
+            storage and shows only those. No storage, media or internet permission.
+
+            Note: this build is signed with the runner's throwaway debug key, so it will not update
+            over a locally built install — uninstall first if you switch.
