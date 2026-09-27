@@ -319,7 +319,7 @@ def sheet(letters=None, name="sheet.png"):
     big = [render(svg_for(c[0], ART[c[0]]), OUT / f"{c[0]}_432.png", 432) for c in picks]
 
     row_h = 236
-    canvas = Image.new("RGB", (1000, row_h * len(big) + 12), (245, 245, 247))
+    canvas = Image.new("RGB", (1000, row_h * len(big) + 44), (245, 245, 247))
     draw = ImageDraw.Draw(canvas)
     try:
         font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 30)
