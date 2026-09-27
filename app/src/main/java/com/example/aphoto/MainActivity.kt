@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
@@ -21,21 +22,29 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -56,11 +65,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -70,11 +82,12 @@ import java.io.File
 /**
  * aPhoto shows the photos you chose, and only those.
  *
- * Two states: nothing chosen yet (one action picks a set), or the set, full screen, swipeable.
+ * Three states: nothing chosen yet (one action picks a set), the set (full screen, swipeable), and
+ * the set editor (the photos already in the app, tap to keep or drop, plus a way to add more).
  *
  * The fingerprint guards exactly one thing - reaching the gallery to pick. Whatever is already in
- * the app is meant to be looked at, so the app never opens locked and never re-locks; the picked
- * images are copied into private storage, so the app never holds a handle to the album either.
+ * the app is meant to be looked at and arranged freely, so neither viewing nor editing is gated; the
+ * picked images are copied into private storage, so the app never holds a handle to the album either.
  */
 class MainActivity : AppCompatActivity() {
 
@@ -103,28 +116,49 @@ class MainActivity : AppCompatActivity() {
         val scope = rememberCoroutineScope()
 
         var photos by remember { mutableStateOf(PhotoStore.files(activity)) }
+        var editing by remember { mutableStateOf(false) }
+        // Which of the stored photos the editor has ticked, by path - the set itself is untouched
+        // until Done, so backing out changes nothing.
+        var kept by remember { mutableStateOf(emptySet<String>()) }
+        var appending by remember { mutableStateOf(false) }
         var importing by remember { mutableStateOf(false) }
         var askRemove by remember { mutableStateOf(false) }
         val canAuth = remember { Auth.available(activity) }
+
+        fun reportPickFailure(outcome: Result<List<File>>?) {
+            val why = outcome?.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"
+            Toast.makeText(activity, "Those photos could not be read (" + why + ")", Toast.LENGTH_LONG).show()
+        }
 
         val picker = rememberLauncherForActivityResult(
             ActivityResultContracts.PickMultipleVisualMedia(MAX_PICKED)
         ) { uris ->
             if (uris.isNotEmpty()) {
+                val keep = if (appending) photos.filter { kept.contains(it.path) } else emptyList()
+                val room = MAX_PICKED - keep.size
+                val accepted = if (uris.size <= room) uris else {
+                    Toast.makeText(activity, "aPhoto holds up to " + MAX_PICKED + " photos", Toast.LENGTH_LONG).show()
+                    uris.take(room)
+                }
                 importing = true
                 scope.launch {
                     val outcome = withContext(Dispatchers.IO) {
-                        runCatching { PhotoStore.import(activity, uris) }
+                        runCatching {
+                            if (appending) PhotoStore.append(activity, keep, accepted)
+                            else PhotoStore.import(activity, accepted)
+                        }
                     }
                     importing = false
                     val picked = outcome.getOrNull()
                     if (picked.isNullOrEmpty()) {
                         // Nothing was stored, so say so - and name the cause, because these phones are
                         // nowhere near a laptop and a screenshot of the toast has to be enough.
-                        val why = outcome?.exceptionOrNull()?.javaClass?.simpleName ?: "unknown"
-                        Toast.makeText(activity, "Those photos could not be read (" + why + ")", Toast.LENGTH_LONG).show()
+                        reportPickFailure(outcome)
                     } else {
                         photos = picked
+                        // Whatever is in the app is ticked in the editor, so adding from there keeps
+                        // the whole selection and stays in the editor.
+                        kept = picked.map { it.path }.toSet()
                     }
                 }
             }
@@ -146,17 +180,50 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        fun openEditor() {
+            kept = photos.map { it.path }.toSet()
+            editing = true
+        }
+
+        /** Done in the editor: the unchecked photos are dropped, the rest keep their order. */
+        fun applyEditor() {
+            val keep = photos.filter { kept.contains(it.path) }
+            if (keep.size == photos.size) {
+                editing = false
+                return
+            }
+            scope.launch {
+                val outcome = withContext(Dispatchers.IO) {
+                    runCatching { PhotoStore.keepOnly(activity, keep) }
+                }
+                val stored = outcome.getOrNull()
+                if (stored == null) reportPickFailure(outcome) else photos = stored
+                editing = false
+            }
+        }
+
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            when (Gate.screen(photos.isNotEmpty())) {
-                Screen.EMPTY -> EmptyScreen(
+            when {
+                Gate.screen(photos.isNotEmpty()) == Screen.EMPTY -> EmptyScreen(
                     importing = importing,
                     canAuth = canAuth,
-                    onPick = { choosePhotos() }
+                    onPick = { appending = false; choosePhotos() }
                 )
 
-                Screen.PHOTOS -> PhotoScreen(
+                editing -> EditorScreen(
                     photos = photos,
-                    onNew = { choosePhotos() },
+                    kept = kept,
+                    importing = importing,
+                    onToggle = { file ->
+                        kept = if (kept.contains(file.path)) kept - file.path else kept + file.path
+                    },
+                    onAdd = { appending = true; choosePhotos() },
+                    onDone = { if (kept.isNotEmpty()) applyEditor() }
+                )
+
+                else -> PhotoScreen(
+                    photos = photos,
+                    onEdit = { openEditor() },
                     onRemove = { askRemove = true }
                 )
             }
@@ -179,6 +246,7 @@ class MainActivity : AppCompatActivity() {
                         scope.launch {
                             withContext(Dispatchers.IO) { PhotoStore.clear(activity) }
                             photos = emptyList()
+                            editing = false
                         }
                     }) { Text("Remove") }
                 },
@@ -245,7 +313,7 @@ class MainActivity : AppCompatActivity() {
     // stable foundation 1.7, so this is an annotation, not a risk.
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun PhotoScreen(photos: List<File>, onNew: () -> Unit, onRemove: () -> Unit) {
+    private fun PhotoScreen(photos: List<File>, onEdit: () -> Unit, onRemove: () -> Unit) {
         // The photos get the whole screen; the controls fade out on their own and come back on a tap,
         // so nothing sits on top of a picture while someone is looking at it. Swiping between the
         // photos keeps working either way - that is the whole point of the app.
@@ -289,10 +357,8 @@ class MainActivity : AppCompatActivity() {
                             .padding(bottom = 36.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(onClick = onNew, shape = RoundedCornerShape(50)) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text(if (photos.size > 1) "Change photos" else "New photo")
+                        Button(onClick = onEdit, shape = RoundedCornerShape(50)) {
+                            Text("Change photos")
                         }
                     }
 
@@ -318,6 +384,122 @@ class MainActivity : AppCompatActivity() {
                         )
                     }
                 }
+            }
+        }
+    }
+
+    /**
+     * The selection screen: the photos already in aPhoto, ticked or not. Nothing here reaches the
+     * gallery - adding does, and that one action goes through the fingerprint as always.
+     */
+    @Composable
+    private fun EditorScreen(
+        photos: List<File>,
+        kept: Set<String>,
+        importing: Boolean,
+        onToggle: (File) -> Unit,
+        onAdd: () -> Unit,
+        onDone: () -> Unit,
+    ) {
+        BackHandler(enabled = true) { onDone() }
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 12.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Show these", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        kept.size.toString() + " of " + photos.size + " kept",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onDone, enabled = kept.isNotEmpty() && !importing) {
+                    Text("Done")
+                }
+            }
+
+            if (importing) {
+                Text(
+                    "Opening the gallery",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 20.dp, bottom = 4.dp)
+                )
+            }
+
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.weight(1f).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(photos, key = { it.path }) { file ->
+                    val ticked = kept.contains(file.path)
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        AsyncImage(
+                            model = file,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize().alpha(if (ticked) 1f else 0.3f)
+                        )
+                        if (!ticked) {
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.35f)))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clickable { onToggle(file) }
+                        )
+                        if (ticked) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .background(MaterialTheme.colorScheme.primary, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(onClick = onAdd, enabled = !importing, shape = RoundedCornerShape(50)) {
+                    Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Add photos")
+                }
+                Spacer(Modifier.width(14.dp))
+                Text(
+                    if (kept.isEmpty()) "Keep at least one - or use the trash to remove them all."
+                    else "Tap a photo to keep or drop it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
     }

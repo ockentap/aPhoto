@@ -23,6 +23,10 @@ class PhotoStoreTest {
 
     private fun broken() = PhotoStore.Source("jpg") { throw IOException("unreadable") }
 
+    /** Replace the whole set, which is what a fresh pick does. */
+    private fun store(dir: File, sources: List<PhotoStore.Source>) =
+        PhotoStore.commit(dir, keep = emptyList(), add = sources)
+
     // --------------------------------------------------------- the pick itself
 
     @Test
@@ -30,7 +34,7 @@ class PhotoStoreTest {
         val dir = tmp.newFolder()
         val first = byteArrayOf(1, 1, 1)
         val second = byteArrayOf(2, 2)
-        val stored = PhotoStore.copyInto(dir, listOf(source(first), source(second, "png")))
+        val stored = store(dir, listOf(source(first), source(second, "png")))
 
         assertEquals(listOf("photo.0.jpg", "photo.1.png"), stored.map { it.name })
         assertArrayEquals(first, stored[0].readBytes())
@@ -42,9 +46,9 @@ class PhotoStoreTest {
     @Test
     fun `replacing a set keeps the new one`() {
         val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(9, 9, 9))))
+        store(dir, listOf(source(byteArrayOf(9, 9, 9))))
         val fresh = byteArrayOf(1, 2, 3, 4)
-        val stored = PhotoStore.copyInto(dir, listOf(source(fresh)))
+        val stored = store(dir, listOf(source(fresh)))
         assertArrayEquals(fresh, stored[0].readBytes())
         assertEquals(1, PhotoStore.filesIn(dir).size)
     }
@@ -52,8 +56,8 @@ class PhotoStoreTest {
     @Test
     fun `a smaller set does not leave the old photos behind`() {
         val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(1)), source(byteArrayOf(2)), source(byteArrayOf(3))))
-        val stored = PhotoStore.copyInto(dir, listOf(source(byteArrayOf(7))))
+        store(dir, listOf(source(byteArrayOf(1)), source(byteArrayOf(2)), source(byteArrayOf(3))))
+        val stored = store(dir, listOf(source(byteArrayOf(7))))
         assertEquals(1, PhotoStore.filesIn(dir).size)
         assertEquals("photo.0.jpg", stored[0].name)
     }
@@ -62,7 +66,7 @@ class PhotoStoreTest {
     @Test
     fun `the set keeps its order past nine photos`() {
         val dir = tmp.newFolder()
-        val stored = PhotoStore.copyInto(dir, (0 until 12).map { source(byteArrayOf(it.toByte())) })
+        val stored = store(dir, (0 until 12).map { source(byteArrayOf(it.toByte())) })
         assertEquals(12, stored.size)
         assertEquals("photo.0.jpg", stored.first().name)
         assertEquals("photo.11.jpg", stored.last().name)
@@ -74,9 +78,9 @@ class PhotoStoreTest {
     @Test
     fun `a pick that fails halfway leaves the previous set alone`() {
         val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(5, 5))))
+        store(dir, listOf(source(byteArrayOf(5, 5))))
         try {
-            PhotoStore.copyInto(dir, listOf(source(byteArrayOf(1)), broken()))
+            store(dir, listOf(source(byteArrayOf(1)), broken()))
             fail("an unreadable image must not be accepted")
         } catch (expected: IOException) {
             // as intended
@@ -90,12 +94,12 @@ class PhotoStoreTest {
     fun `an empty selection or an empty image fails instead of storing nothing`() {
         val dir = tmp.newFolder()
         try {
-            PhotoStore.copyInto(dir, emptyList())
+            store(dir, emptyList())
             fail("an empty selection must not be accepted")
         } catch (expected: IOException) {
         }
         try {
-            PhotoStore.copyInto(dir, listOf(source(ByteArray(0))))
+            store(dir, listOf(source(ByteArray(0))))
             fail("an empty image must not be accepted")
         } catch (expected: IOException) {
         }
@@ -125,7 +129,7 @@ class PhotoStoreTest {
     @Test
     fun `clearing forgets the photos and any stray staging`() {
         val dir = tmp.newFolder()
-        PhotoStore.copyInto(dir, listOf(source(byteArrayOf(1, 2))))
+        store(dir, listOf(source(byteArrayOf(1, 2))))
         val staging = File(dir, "import.staging")
         staging.mkdirs()
         File(staging, "photo.0.jpg").writeBytes(byteArrayOf(3))
@@ -140,6 +144,83 @@ class PhotoStoreTest {
         val dir = tmp.newFolder()
         File(dir, "photo.jpg").writeBytes(byteArrayOf(4))
         assertEquals(listOf("photo.jpg"), PhotoStore.filesIn(dir).map { it.name })
+    }
+
+    // --------------------------------------------------------- the editor (keep / drop / add)
+
+    @Test
+    fun `dropping one photo renumbers the rest and deletes it`() {
+        val dir = tmp.newFolder()
+        val stored = store(
+            dir,
+            listOf(source(byteArrayOf(1)), source(byteArrayOf(2)), source(byteArrayOf(3)))
+        )
+        val kept = PhotoStore.commit(dir, keep = listOf(stored[0], stored[2]), add = emptyList())
+
+        assertEquals(listOf("photo.0.jpg", "photo.1.jpg"), kept.map { it.name })
+        assertArrayEquals(byteArrayOf(1), kept[0].readBytes())
+        assertArrayEquals(byteArrayOf(3), kept[1].readBytes())
+        assertEquals(2, PhotoStore.filesIn(dir).size)
+    }
+
+    @Test
+    fun `adding appends after the kept photos without disturbing them`() {
+        val dir = tmp.newFolder()
+        val stored = store(dir, listOf(source(byteArrayOf(1)), source(byteArrayOf(2))))
+        val grown = PhotoStore.commit(dir, keep = stored, add = listOf(source(byteArrayOf(7), "png")))
+
+        assertEquals(listOf("photo.0.jpg", "photo.1.jpg", "photo.2.png"), grown.map { it.name })
+        assertArrayEquals(byteArrayOf(1), grown[0].readBytes())
+        assertArrayEquals(byteArrayOf(2), grown[1].readBytes())
+        assertArrayEquals(byteArrayOf(7), grown[2].readBytes())
+    }
+
+    @Test
+    fun `dropping and adding at once keeps the order the editor showed`() {
+        val dir = tmp.newFolder()
+        val stored = store(
+            dir,
+            listOf(source(byteArrayOf(1)), source(byteArrayOf(2)), source(byteArrayOf(3)))
+        )
+        val result = PhotoStore.commit(dir, keep = listOf(stored[2], stored[0]), add = listOf(source(byteArrayOf(9))))
+
+        assertEquals(3, result.size)
+        assertArrayEquals(byteArrayOf(3), result[0].readBytes())
+        assertArrayEquals(byteArrayOf(1), result[1].readBytes())
+        assertArrayEquals(byteArrayOf(9), result[2].readBytes())
+    }
+
+    /** Unchecking photos must not be able to damage the ones being kept. */
+    @Test
+    fun `an unreadable addition leaves the kept photos exactly as they were`() {
+        val dir = tmp.newFolder()
+        val stored = store(dir, listOf(source(byteArrayOf(1)), source(byteArrayOf(2))))
+        try {
+            PhotoStore.commit(dir, keep = stored, add = listOf(broken()))
+            fail("an unreadable image must not be accepted")
+        } catch (expected: IOException) {
+        }
+        assertEquals(listOf("photo.0.jpg", "photo.1.jpg"), PhotoStore.filesIn(dir).map { it.name })
+        assertArrayEquals(byteArrayOf(1), PhotoStore.filesIn(dir)[0].readBytes())
+        assertArrayEquals(byteArrayOf(2), PhotoStore.filesIn(dir)[1].readBytes())
+    }
+
+    @Test
+    fun `keeping everything with nothing added is the same set`() {
+        val dir = tmp.newFolder()
+        val stored = store(dir, listOf(source(byteArrayOf(1)), source(byteArrayOf(2), "png")))
+        val same = PhotoStore.commit(dir, keep = stored, add = emptyList())
+        assertEquals(stored.map { it.name }, same.map { it.name })
+    }
+
+    @Test
+    fun `an empty commit is refused`() {
+        val dir = tmp.newFolder()
+        try {
+            PhotoStore.commit(dir, keep = emptyList(), add = emptyList())
+            fail("a set cannot be emptied through commit")
+        } catch (expected: IOException) {
+        }
     }
 
     // --------------------------------------------------------- naming
